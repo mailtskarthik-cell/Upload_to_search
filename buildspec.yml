@@ -1,0 +1,13 @@
+version: 0.2
+phases:
+  install:
+    runtime-versions:
+      python: 3.12
+  build:
+    commands:
+      - aws cloudformation package --template-file "Upload to search/upload-to-search.yaml" --s3-bucket artifacts-bucket-gl-tsk --s3-prefix upload-to-search --output-template-file upload-to-search-packaged.yaml --region us-east-2
+      - aws s3 cp upload-to-search-packaged.yaml s3://artifacts-bucket-gl-tsk/upload-to-search-packaged.yaml --region us-east-2
+
+artifacts:
+  files:
+    - upload-to-search-packaged.yaml

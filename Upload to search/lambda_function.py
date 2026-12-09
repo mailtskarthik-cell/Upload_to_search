@@ -1,74 +1,58 @@
+import json
+import os
+import urllib.parse
+
 import boto3
-import re
-import requests
-import math
-from requests_aws4auth import AWS4Auth
+import urllib3
+from botocore.auth import SigV4Auth
+from botocore.awsrequest import AWSRequest
 
-region = 'ap-northeast-1' # e.g. us-west-1
-service = 'es'
-credentials = boto3.Session().get_credentials()
-print("Credentials:", credentials)
-awsauth = AWS4Auth(credentials.access_key, credentials.secret_key, region, service, session_token=credentials.token)
-print("Credentials access key:", credentials.access_key)
-print("Credentials secret key:", credentials.secret_key)
+REGION = os.environ.get('AWS_REGION', 'us-east-2')
+HOST = os.environ['OPENSEARCH_ENDPOINT'].rstrip('/')
+INDEX = os.environ.get('OPENSEARCH_INDEX', 'mygoogle')
 
-host = 'https://search-mygoogle-74xgfxo3qbqg4mmm5zzt3a3uye.ap-northeast-1.es.amazonaws.com' # the OpenSearch Service domain, e.g. https://search-mydomain.us-west-1.es.amazonaws.com
-index = 'mygoogle'
-datatype = '_doc'
-#url = host + '/' + index + '/' + datatype
-
-headers = { "Content-Type": "application/json" }
-
+http = urllib3.PoolManager()
+session = boto3.Session()
 s3 = boto3.client('s3')
-author = ''
-date = ''
-def listToString(s):
-    str1 = ""
-    for ele in s:
-        str1 += bytes.decode(ele)
-    return str1
-    
-# Lambda execution starts here
+
+
+def opensearch_request(method, path, body=None):
+    """Send a SigV4-signed request to the OpenSearch domain."""
+    url = HOST + path
+    data = json.dumps(body) if body is not None else None
+    request = AWSRequest(method=method, url=url, data=data,
+                         headers={'Content-Type': 'application/json'})
+    SigV4Auth(session.get_credentials(), 'es', REGION).add_auth(request)
+    response = http.request(method, url, body=data, headers=dict(request.headers))
+    return response.status, response.data.decode('utf-8')
+
+
+# Lambda execution starts here: runs for each text file written by pdftotxt.
+# The file's first three lines are title, author and date; the rest is the body.
 def handler(event, context):
     for record in event['Records']:
-
-        # Get the bucket name and key for the new file
         bucket = record['s3']['bucket']['name']
-        key = record['s3']['object']['key']
+        key = urllib.parse.unquote_plus(record['s3']['object']['key'])
+        print('Indexing', bucket, key)
 
-        # Get, read, and split the file into lines
-        obj = s3.get_object(Bucket=bucket, Key=key)
-        body = obj['Body'].read()
-        lines = body.splitlines()
-        
-        cust_id= key
-        url = host + '/' + index + '/' + datatype + '/' + cust_id
-        title = lines[0]
-        print("Key:", key)
-        
-        author = lines[1]
-        date = lines[2]
-        #print("Lines is ", body.split())
-        final_body=lines[3:]
-        size= len(final_body)
-        end_index = math.floor(size/10)
-        print("Size: ", size)
-        print("End index: ",end_index)
-        summary=final_body[1:2]
-        print('The binary pdf file type is', type(final_body))
-        print("Title:" , title)
-        print("Type of title", type(title))
-        print("Author:" , author)
-        print("Date:", date)
-        #print("Body:", final_body)
-        print("Summary",summary)
-        print("Type of final_body:", type(final_body))
-        print("Type of body in string: ",type(listToString(final_body)))
-        document = { "Title": title,"Author": author, "Date": date, "Body": listToString(final_body),"Summary": summary }
-        #print("Document:",document)
-        r = requests.post(url, auth=awsauth, json=document, headers=headers)
-        print("Response:", r.text)
-        
-        
+        text = s3.get_object(Bucket=bucket, Key=key)['Body'].read().decode('utf-8', errors='replace')
+        lines = text.splitlines()
 
-        
+        title = lines[0] if len(lines) > 0 else key
+        author = lines[1] if len(lines) > 1 else ''
+        date = lines[2] if len(lines) > 2 else ''
+        body_lines = lines[3:]
+        summary = body_lines[1] if len(body_lines) > 1 else (body_lines[0] if body_lines else '')
+
+        document = {
+            'Title': title,
+            'Author': author,
+            'Date': date,
+            'Body': '\n'.join(body_lines),
+            'Summary': summary,
+        }
+        doc_id = urllib.parse.quote(key, safe='')
+        status, response = opensearch_request('PUT', '/' + INDEX + '/_doc/' + doc_id, document)
+        print('OpenSearch response:', status, response)
+        if status >= 300:
+            raise RuntimeError('Indexing ' + key + ' failed with status ' + str(status))

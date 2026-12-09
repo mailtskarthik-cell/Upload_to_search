@@ -1,14 +1,39 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Transform: 'AWS::Serverless-2016-10-31'
-Description: An AWS Serverless Specification template describing your function.
+Description: Upload to search - indexes text files from the intermediate bucket into tsk-domain.
 Resources:
   uploadtosearch:
     Type: 'AWS::Serverless::Function'
     Properties:
+      FunctionName: upload-to-search
       Handler: lambda_function.handler
-      Runtime: python3.9
+      Runtime: python3.12
       CodeUri: .
-      Description: ''
+      Description: 'Indexes extracted text into tsk-domain'
       MemorySize: 512
       Timeout: 900
-      Role: 'arn:aws:iam::844028273225:role/lambda_s3'
+      Role: 'arn:aws:iam::038884639929:role/TskSearchEngineLambdaRole'
+      VpcConfig:
+        SecurityGroupIds:
+          - sg-0264e605b35ff3ad3
+        SubnetIds:
+          - subnet-0841f53edc699083f
+          - subnet-08aff6d018b91060b
+          - subnet-0a451746321db6e84
+      Environment:
+        Variables:
+          OPENSEARCH_ENDPOINT: 'https://vpc-tsk-domain-w4e7r2oimkjgwsaypq5yzdoerq.us-east-2.es.amazonaws.com'
+          OPENSEARCH_INDEX: mygoogle
+
+  S3InvokePermission:
+    Type: 'AWS::Lambda::Permission'
+    Properties:
+      Action: 'lambda:InvokeFunction'
+      FunctionName: !Ref uploadtosearch
+      Principal: s3.amazonaws.com
+      SourceAccount: !Ref 'AWS::AccountId'
+      SourceArn: 'arn:aws:s3:::tsk-intermediate-storage-038884639929-us-east-2-an'
+
+Outputs:
+  UploadToSearchArn:
+    Value: !GetAtt uploadtosearch.Arn
